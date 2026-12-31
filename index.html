@@ -96,6 +96,8 @@ body::before{content:""; position:fixed; inset:0; z-index:5; pointer-events:none
   font-size:15px;transition:background .2s,border-color .2s,transform .15s;}
 .icon-btn:hover{background:rgba(255,255,255,.1);border-color:rgba(255,255,255,.28)}
 .icon-btn:active{transform:scale(.93)}
+.icon-btn[aria-pressed="true"]{border-color:rgba(255,210,140,.3);box-shadow:0 0 18px rgba(255,190,100,.14);}
+#bgm{display:none}
 .icon-btn svg{width:17px;height:17px;display:block}
 .icon-btn .icon-sound-on{display:none}
 .icon-btn[aria-pressed="true"] .icon-sound-on{display:block}
@@ -170,6 +172,7 @@ body::before{content:""; position:fixed; inset:0; z-index:5; pointer-events:none
 
 .hint{margin:clamp(18px,3.2vh,32px) 0 0; font-size:13px; letter-spacing:.08em; color:rgba(228,234,255,.5); line-height:1.7;}
 .hint.subtle{color:rgba(228,234,255,.34); margin-top:6px; font-size:12.5px;}
+.hint.music-note{color:rgba(228,234,255,.26); margin-top:4px; font-size:11.5px; letter-spacing:.05em;}
 .text-btn{background:none;border:none;color:rgba(228,234,255,.32);font-size:12px;letter-spacing:.06em;cursor:pointer;
   padding:8px 10px;border-radius:8px;transition:color .2s,background .2s;text-decoration:underline;text-decoration-style:dotted;
   text-underline-offset:4px;margin-top:8px;}
@@ -473,6 +476,7 @@ body::before{content:""; position:fixed; inset:0; z-index:5; pointer-events:none
 
   <p class="hint" id="tzNote"></p>
   <p class="hint subtle">点击夜空放一朵烟花 · 写个心愿，让它随风升空</p>
+  <p class="hint music-note" id="musicCredit">♪ Everywhere We Go — 陈冠希 / 厨房仔 / MC 仁 feat. 应采儿</p>
   <button id="previewBtn" class="text-btn" type="button">预览零点效果</button>
 </main>
 
@@ -522,6 +526,8 @@ body::before{content:""; position:fixed; inset:0; z-index:5; pointer-events:none
     </div>
   </section>
 </div>
+
+<audio id="bgm" src="everywhere-we-go.m4a" loop preload="auto" aria-hidden="true"></audio>
 
 <script>
 (() => {
@@ -647,6 +653,7 @@ body::before{content:""; position:fixed; inset:0; z-index:5; pointer-events:none
     }
     fireworksShow();
     chime();
+    duckBgm();
   }
 
   function tick() {
@@ -953,6 +960,7 @@ body::before{content:""; position:fixed; inset:0; z-index:5; pointer-events:none
 
   /* ================= sound ================= */
   const Snd = { ctx: null, enabled: false };
+  const BGM = { el: null, target: 0.5, pending: false, fade: 0, duckTimer: 0, hint: null };
 
   function ensureAudio() {
     try {
@@ -992,23 +1000,117 @@ body::before{content:""; position:fixed; inset:0; z-index:5; pointer-events:none
     blip(1318.5, 1.2, 0.025, 'sine', 0.45);
   }
 
+  function fadeBgm(to, ms, done) {
+    const el = BGM.el;
+    if (!el) return;
+    cancelAnimationFrame(BGM.fade);
+    const from = el.volume;
+    const start = performance.now();
+    const dur = Math.max(16, ms || 600);
+    const step = now => {
+      const p = Math.min(1, (now - start) / dur);
+      el.volume = clamp(from + (to - from) * p, 0, 1);
+      if (p < 1) BGM.fade = requestAnimationFrame(step);
+      else { BGM.fade = 0; if (done) done(); }
+    };
+    BGM.fade = requestAnimationFrame(step);
+  }
+
+  function hideBgmHint() {
+    if (BGM.hint) { try { BGM.hint.remove(); } catch {} BGM.hint = null; }
+  }
+
+  function startBgm() {
+    const el = BGM.el;
+    if (!el || !Snd.enabled) return;
+    if (!el.paused) return;
+    if (BGM.pending) return;
+    BGM.pending = true;
+    el.volume = 0;
+    let p;
+    try { p = el.play(); } catch { BGM.pending = false; return; }
+    if (p && typeof p.then === 'function') {
+      p.then(() => {
+        BGM.pending = false;
+        fadeBgm(BGM.target, 1400);
+        hideBgmHint();
+      }).catch(() => { BGM.pending = false; });
+    } else {
+      BGM.pending = false;
+      fadeBgm(BGM.target, 1400);
+      hideBgmHint();
+    }
+  }
+
+  function pauseBgm() {
+    const el = BGM.el;
+    if (!el) return;
+    cancelAnimationFrame(BGM.fade);
+    BGM.fade = 0;
+    clearTimeout(BGM.duckTimer);
+    BGM.duckTimer = 0;
+    el.pause();
+    hideBgmHint();
+  }
+
+  function duckBgm() {
+    const el = BGM.el;
+    if (!el || el.paused || !Snd.enabled) return;
+    fadeBgm(0.16, 400);
+    clearTimeout(BGM.duckTimer);
+    BGM.duckTimer = setTimeout(() => {
+      if (Snd.enabled && BGM.el && !BGM.el.paused) fadeBgm(BGM.target, 2000);
+    }, 4500);
+  }
+
+  function initBgm() {
+    const el = document.getElementById('bgm');
+    if (!el) return;
+    BGM.el = el;
+    el.volume = 0;
+    el.addEventListener('playing', () => { BGM.pending = false; hideBgmHint(); });
+    el.addEventListener('pause', () => { BGM.pending = false; });
+    el.addEventListener('error', () => { BGM.pending = false; });
+    // Autoplay is blocked by browsers, so start on the first user gesture.
+    window.addEventListener('pointerdown', e => {
+      if (e.target instanceof Element && e.target.closest('#soundBtn')) return;
+      startBgm();
+    }, { capture: true, passive: true });
+    // Some mobile browsers only unlock media on click/touchend; retry there too.
+    window.addEventListener('click', e => {
+      if (e.target instanceof Element && e.target.closest('#soundBtn')) return;
+      startBgm();
+    }, { capture: true });
+    setTimeout(() => {
+      if (Snd.enabled && BGM.el && BGM.el.paused && !BGM.hint) {
+        BGM.hint = toast('点击页面任意处，开启背景音乐 ♪', 6000);
+      }
+    }, 1400);
+  }
+
   function renderSoundBtn() {
     const on = Snd.enabled;
     DOM.soundBtn.setAttribute('aria-pressed', String(on));
-    DOM.soundBtn.setAttribute('aria-label', on ? '关闭声音' : '开启声音');
-    DOM.soundBtn.title = on ? '关闭声音' : '开启声音';
+    DOM.soundBtn.setAttribute('aria-label', on ? '关闭背景音乐与音效' : '开启背景音乐与音效');
+    DOM.soundBtn.title = (on ? '关闭' : '开启') + '背景音乐与音效 · Everywhere We Go';
   }
 
   function initSound() {
-    try { Snd.enabled = localStorage.getItem(LS_KEYS.sound) === '1'; } catch {}
+    try {
+      const saved = localStorage.getItem(LS_KEYS.sound);
+      Snd.enabled = saved === null ? true : saved === '1';
+    } catch { Snd.enabled = true; }
     renderSoundBtn();
     DOM.soundBtn.addEventListener('click', () => {
       Snd.enabled = !Snd.enabled;
       try { localStorage.setItem(LS_KEYS.sound, Snd.enabled ? '1' : '0'); } catch {}
       if (Snd.enabled) {
         ensureAudio();
+        startBgm();
         blip(660, 0.09, 0.05, 'sine');
         setTimeout(() => blip(990, 0.12, 0.04, 'sine'), 100);
+      } else {
+        pauseBgm();
       }
       renderSoundBtn();
     });
@@ -1086,6 +1188,7 @@ body::before{content:""; position:fixed; inset:0; z-index:5; pointer-events:none
       el.classList.add('out');
       setTimeout(() => el.remove(), 360);
     }, life);
+    return el;
   }
 
   function addChat(kind, text) {
@@ -1710,6 +1813,7 @@ body::before{content:""; position:fixed; inset:0; z-index:5; pointer-events:none
   initMeteors();
   initFx();
   initSound();
+  initBgm();
   initWishes();
   bindUI();
   updateTzNote();
